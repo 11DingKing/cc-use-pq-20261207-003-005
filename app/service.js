@@ -4,7 +4,9 @@ import { person } from '../identity/people.js';
 import { commandChallenge, consume, verifyCommand } from '../identity/challenges.js';
 import { openDatabase } from './database.js';
 import { historicalOperations, operations } from './operations.js';
-import { liveSession } from '../access/sessions.js';
+import { liveReadSession } from '../access/sessions.js';
+
+const ACTOR_ROLES=['admin','factory','quality','channel','owner','support','auditor','member'];
 
 export function harbor({location,authority,auditKey,admin,clock=Date.now}) {
   fields(admin,['id','publicKey']);
@@ -22,7 +24,7 @@ export function harbor({location,authority,auditKey,admin,clock=Date.now}) {
     return db.transaction(at,()=>{
       fields(envelope,['body','signature']);
       const intent=fields(envelope.body,['actor','operation','request','digest']);
-      const actor=person(ctx,intent.actor,['admin','factory','quality','channel','owner','support','auditor']);
+      const actor=person(ctx,intent.actor,ACTOR_ROLES);
       verifyBinding(actor.public_key,'challenge-intent',envelope,intent);
       requireThat(Object.hasOwn(operations,intent.operation),404,'OPERATION_UNKNOWN');
       const binding=canonical({operation:intent.operation,request:intent.request,digest:intent.digest});
@@ -52,7 +54,7 @@ export function harbor({location,authority,auditKey,admin,clock=Date.now}) {
       const {operation,request,payload,authorization}=input;
       fields(authorization,['body','signature']);
       fields(authorization.body,['challenge','actor','operation','request','digest']);
-      const actor=person(ctx,authorization.body.actor,['admin','factory','quality','channel','owner','support','auditor']);
+      const actor=person(ctx,authorization.body.actor,ACTOR_ROLES);
       const binding={challenge:authorization.body.challenge,actor:actor.id,operation,request,digest:sha(payload)};
       verifyBinding(actor.public_key,'command',authorization,binding);
       const accepted=db.get('SELECT * FROM commands WHERE actor=? AND request=?',actor.id,request);
@@ -60,7 +62,7 @@ export function harbor({location,authority,auditKey,admin,clock=Date.now}) {
         requireThat(accepted.operation===operation&&accepted.digest===binding.digest,409,'COMMAND_CONFLICT');
         requireThat(binding.challenge===accepted.challenge,409,'COMMAND_AUTHORIZATION_CONFLICT');
         if(operation==='session-read'){
-          liveSession(ctx,actor,payload.certificate,at);
+          liveReadSession(ctx,actor,payload.certificate,at);
         }
         if(historicalOperations.has(operation)||operation==='session-read'){
           // Historical write responses do not authorize a new operation.

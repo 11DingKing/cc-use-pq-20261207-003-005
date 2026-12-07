@@ -2,7 +2,7 @@ export const schema = `
 CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE people (
   id TEXT PRIMARY KEY,
-  role TEXT NOT NULL CHECK(role IN ('admin','factory','quality','channel','owner','support','auditor')),
+  role TEXT NOT NULL CHECK(role IN ('admin','factory','quality','channel','owner','support','auditor','member')),
   public_key TEXT NOT NULL UNIQUE,
   region TEXT,
   enrolled_at INTEGER NOT NULL,
@@ -106,6 +106,21 @@ CREATE TABLE service_cases (
   generation INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX live_case ON service_cases(serial) WHERE state='open';
+CREATE TABLE shares (
+  id TEXT PRIMARY KEY,
+  serial TEXT NOT NULL REFERENCES devices(serial),
+  owner TEXT NOT NULL REFERENCES people(id),
+  member TEXT NOT NULL REFERENCES people(id),
+  scopes TEXT NOT NULL,
+  note TEXT,
+  created_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  revoke_reason TEXT,
+  revoked_by TEXT REFERENCES people(id)
+);
+CREATE INDEX shares_device ON shares(serial,owner);
+CREATE INDEX shares_member ON shares(member,revoked_at);
+CREATE UNIQUE INDEX shares_active ON shares(serial,member) WHERE revoked_at IS NULL;
 CREATE TABLE sessions (
   id TEXT PRIMARY KEY,
   serial TEXT NOT NULL REFERENCES devices(serial),
@@ -117,9 +132,14 @@ CREATE TABLE sessions (
   scope TEXT NOT NULL,
   certificate TEXT NOT NULL,
   owner_proof TEXT NOT NULL,
-  device_proof TEXT NOT NULL
+  device_proof TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'owner' CHECK(kind IN ('owner','member')),
+  grantee TEXT REFERENCES people(id),
+  grant TEXT REFERENCES shares(id),
+  revoked_at INTEGER
 );
 CREATE INDEX sessions_device ON sessions(serial,generation);
+CREATE INDEX sessions_grant ON sessions(grant);
 CREATE TABLE access_reads (
   session TEXT NOT NULL REFERENCES sessions(id),
   request TEXT NOT NULL,
@@ -138,5 +158,46 @@ CREATE TABLE events (
   previous TEXT NOT NULL,
   mac TEXT NOT NULL UNIQUE
 );
-PRAGMA user_version=1;
+PRAGMA user_version=2;
+`;
+
+// Upgrade path for databases first initialized by the original Harbor schema (user_version=1).
+// The people role CHECK gains 'member'; shares/sessions columns are added additively.
+export const migrationV1ToV2 = `
+BEGIN;
+CREATE TABLE people_v2 (
+  id TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK(role IN ('admin','factory','quality','channel','owner','support','auditor','member')),
+  public_key TEXT NOT NULL UNIQUE,
+  region TEXT,
+  enrolled_at INTEGER NOT NULL,
+  disabled_at INTEGER,
+  CHECK((role='channel')=(region IS NOT NULL))
+);
+INSERT INTO people_v2(id,role,public_key,region,enrolled_at,disabled_at)
+  SELECT id,role,public_key,region,enrolled_at,disabled_at FROM people;
+DROP TABLE people;
+ALTER TABLE people_v2 RENAME TO people;
+CREATE TABLE shares (
+  id TEXT PRIMARY KEY,
+  serial TEXT NOT NULL REFERENCES devices(serial),
+  owner TEXT NOT NULL REFERENCES people(id),
+  member TEXT NOT NULL REFERENCES people(id),
+  scopes TEXT NOT NULL,
+  note TEXT,
+  created_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  revoke_reason TEXT,
+  revoked_by TEXT REFERENCES people(id)
+);
+CREATE INDEX shares_device ON shares(serial,owner);
+CREATE INDEX shares_member ON shares(member,revoked_at);
+CREATE UNIQUE INDEX shares_active ON shares(serial,member) WHERE revoked_at IS NULL;
+ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'owner' CHECK(kind IN ('owner','member'));
+ALTER TABLE sessions ADD COLUMN grantee TEXT REFERENCES people(id);
+ALTER TABLE sessions ADD COLUMN grant TEXT REFERENCES shares(id);
+ALTER TABLE sessions ADD COLUMN revoked_at INTEGER;
+CREATE INDEX sessions_grant ON sessions(grant);
+PRAGMA user_version=2;
+COMMIT;
 `;

@@ -35,7 +35,7 @@ export function consume(ctx,challenge,proof,at) {
 
 export function commandChallenge(ctx,input,at) {
   fields(input,['actor','operation','request','digest']);
-  const actor=person(ctx,input.actor,['admin','factory','quality','channel','owner','support','auditor']);
+  const actor=person(ctx,input.actor,['admin','factory','quality','channel','owner','support','auditor','member']);
   identifier(input.operation,'OPERATION');
   identifier(input.request,'REQUEST');
   digestValue(input.digest);
@@ -46,7 +46,7 @@ export function commandChallenge(ctx,input,at) {
 export function verifyCommand(ctx,envelope,operation,request,payload,at) {
   fields(envelope,['body','signature']);
   fields(envelope.body,['challenge','actor','operation','request','digest']);
-  const actor=person(ctx,envelope.body.actor,['admin','factory','quality','channel','owner','support','auditor']);
+  const actor=person(ctx,envelope.body.actor,['admin','factory','quality','channel','owner','support','auditor','member']);
   const digest=sha(payload);
   const body={challenge:envelope.body.challenge,actor:actor.id,operation,request,digest};
   verifyBinding(actor.public_key,'command',envelope,body);

@@ -5,6 +5,8 @@ import { sign, verifyBinding, verify } from '../identity/keys.js';
 import { append } from '../evidence/ledger.js';
 
 const scopes=['registration','service-status'];
+const MEMBER_CERTIFICATE_FIELDS=['id','kind','serial','owner','member','grant','generation',
+  'activation','scope','issued','expires','challenge','memberProof','deviceProof'];
 
 function ownedActive(ctx,actor,serial) {
   requireThat(actor.role==='owner',403,'ROLE_MISMATCH');
@@ -40,8 +42,11 @@ export function establishSession(ctx,actor,input,at) {
   const expires=at+300000;
   const cert=sign(ctx.authority,'session-certificate',{id,...binding,issued,expires,challenge:challenge.id,
     ownerProof:sha(input.ownerProof),deviceProof:sha(input.deviceProof)});
-  ctx.db.run(`INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?)`,id,item.serial,actor.id,challenge.id,
-    item.generation,issued,expires,input.scope,canonical(cert),canonical(input.ownerProof),canonical(input.deviceProof));
+  ctx.db.run(`INSERT INTO sessions(id,serial,owner,challenge,generation,issued,expires,scope,
+      certificate,owner_proof,device_proof,kind)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,'owner')`,id,item.serial,actor.id,challenge.id,
+    item.generation,issued,expires,input.scope,canonical(cert),canonical(input.ownerProof),
+    canonical(input.deviceProof));
   consume(ctx,challenge,[input.ownerProof,input.deviceProof],at);
   append(ctx,actor.id,'session.issued',item.serial,{session:id,scope:input.scope,
     certificate:sha(cert),generation:item.generation,expires},at);
@@ -60,18 +65,52 @@ export function liveSession(ctx,actor,certificate,at) {
   fields(body,['id','serial','owner','generation','activation','scope','issued','expires','challenge',
     'ownerProof','deviceProof']);
   const row=session(ctx,body.id);
-  requireThat(row.owner===actor.id&&row.certificate===canonical(certificate),403,'SESSION_ARCHIVE_SCOPE');
+  requireThat(row.kind==='owner'&&row.owner===actor.id&&row.certificate===canonical(certificate),
+    403,'SESSION_ARCHIVE_SCOPE');
   const item=ownedActive(ctx,actor,row.serial);
   requireThat(item.generation===row.generation&&item.activation===body.activation,410,'SESSION_SUPERSEDED');
   requireThat(row.issued<=at&&at<row.expires,410,'SESSION_EXPIRED');
   return {row,item};
 }
 
-export function readSession(ctx,actor,input,at) {
-  fields(input,['certificate','request','scope']);
-  identifier(input.request,'READ_REQUEST');
-  const {row,item}=liveSession(ctx,actor,input.certificate,at);
-  requireThat(row.scope===input.scope,403,'SESSION_SCOPE');
+// Member sessions are anchored by the owner's named grant rather than the
+// caller being the device owner. Revocation or freeze cuts current access here.
+export function liveMemberSession(ctx,actor,certificate,at) {
+  const body=verify(ctx.authorityPublic,'session-certificate',certificate);
+  fields(body,MEMBER_CERTIFICATE_FIELDS);
+  const row=session(ctx,body.id);
+  requireThat(row.kind==='member'&&row.certificate===canonical(certificate)&&row.grantee===actor.id,
+    403,'SESSION_ARCHIVE_SCOPE');
+  const grant=ctx.db.get('SELECT * FROM shares WHERE id=?',row.grant);
+  requireThat(grant&&grant.revoked_at===null&&row.revoked_at===null,403,'SHARE_REVOKED');
+  requireThat(grant.serial===row.serial&&grant.member===actor.id&&grant.owner===body.owner,
+    403,'SHARE_SCOPE');
+  requireThat(JSON.parse(grant.scopes).includes(row.scope),403,'SHARE_SCOPE_NOT_GRANTED');
+  const item=device(ctx,row.serial);
+  requireThat(item.owner===grant.owner,409,'OWNERSHIP_CHANGED');
+  requireThat(item.state==='active',409,'DEVICE_NOT_ACTIVE');
+  requireThat(item.generation===row.generation&&item.activation===body.activation,410,'SESSION_SUPERSEDED');
+  requireThat(row.issued<=at&&at<row.expires,410,'SESSION_EXPIRED');
+  return {row,item};
+}
+
+// Single read-entry validation used by the command layer's retry guard and by
+// session-read itself, dispatching on the authority-signed certificate kind.
+export function liveReadSession(ctx,actor,certificate,at) {
+  const body=verify(ctx.authorityPublic,'session-certificate',certificate);
+  return body.kind==='member'
+    ? liveMemberSession(ctx,actor,certificate,at)
+    : liveSession(ctx,actor,certificate,at);
+}
+
+function registrationData(item) {
+  return {serial:item.serial,publicKey:item.public_key,model:item.model,market:item.market,
+    owner:item.owner,activation:item.activation,factory:item.factory,
+    registeredAt:item.registered_at,qualityBy:item.quality_by,qualifiedAt:item.qualified_at,
+    inspection:item.quality_note};
+}
+
+function recordRead(ctx,actor,row,item,input,at) {
   const digest=sha(input);
   const old=ctx.db.get('SELECT * FROM access_reads WHERE session=? AND request=?',row.id,input.request);
   if(old){
@@ -80,10 +119,7 @@ export function readSession(ctx,actor,input,at) {
   }
   let data;
   if(row.scope==='registration'){
-    data={serial:item.serial,publicKey:item.public_key,model:item.model,market:item.market,
-      owner:item.owner,activation:item.activation,factory:item.factory,
-      registeredAt:item.registered_at,qualityBy:item.quality_by,qualifiedAt:item.qualified_at,
-      inspection:item.quality_note};
+    data=registrationData(item);
   }else{
     const last=ctx.db.get('SELECT state,resolved_at,resolved_by,disposition FROM service_cases WHERE serial=? ORDER BY requested_at DESC,id DESC LIMIT 1',
       item.serial);
@@ -94,21 +130,41 @@ export function readSession(ctx,actor,input,at) {
     observedAt:at,data};
   ctx.db.run('INSERT INTO access_reads VALUES (?,?,?,?,?)',row.id,input.request,at,digest,canonical(response));
   append(ctx,actor.id,'session.read',row.serial,{session:row.id,request:input.request,scope:row.scope,
-    digest:sha(response)},at);
+    kind:row.kind,grant:row.grant??null,digest:sha(response)},at);
   return {...response,repeated:false};
+}
+
+export function readSession(ctx,actor,input,at) {
+  fields(input,['certificate','request','scope']);
+  identifier(input.request,'READ_REQUEST');
+  const {row,item}=liveReadSession(ctx,actor,input.certificate,at);
+  requireThat(row.scope===input.scope,403,'SESSION_SCOPE');
+  return recordRead(ctx,actor,row,item,input,at);
 }
 
 export function sessionStatus(ctx,actor,input,at) {
   fields(input,['id']);
   const row=session(ctx,input.id);
-  requireThat(row.owner===actor.id||['admin','auditor','support'].includes(actor.role),404,'SESSION_UNKNOWN');
   const item=device(ctx,row.serial);
-  const holder=ctx.db.get('SELECT disabled_at FROM people WHERE id=?',row.owner);
+  const isHolder=row.kind==='member'?row.grantee===actor.id:row.owner===actor.id;
+  const deviceOwnerView=row.kind==='member'&&item.owner===actor.id;
+  requireThat(isHolder||deviceOwnerView||['admin','auditor','support'].includes(actor.role),
+    404,'SESSION_UNKNOWN');
+  const holderId=row.kind==='member'?row.grantee:row.owner;
+  const holder=ctx.db.get('SELECT disabled_at FROM people WHERE id=?',holderId);
   let state='current';
   if(holder.disabled_at!==null) state='holder_disabled';
-  else if(item.state!=='active'||item.generation!==row.generation) state='superseded';
-  else if(at>=row.expires) state='expired';
-  return {id:row.id,serial:row.serial,owner:row.owner,scope:row.scope,generation:row.generation,
+  else if(row.revoked_at!==null) state='revoked';
+  else if(row.kind==='member'){
+    const grant=ctx.db.get('SELECT revoked_at FROM shares WHERE id=?',row.grant);
+    if(!grant||grant.revoked_at!==null) state='grant_revoked';
+  }
+  if(state==='current'){
+    if(item.state!=='active'||item.generation!==row.generation) state='superseded';
+    else if(at>=row.expires) state='expired';
+  }
+  return {id:row.id,serial:row.serial,owner:row.owner,kind:row.kind,grantee:row.grantee,
+    grant:row.grant,revokedAt:row.revoked_at,scope:row.scope,generation:row.generation,
     issued:row.issued,expires:row.expires,state,certificate:JSON.parse(row.certificate)};
 }
 
@@ -122,7 +178,12 @@ export function listSessions(ctx,actor,input,at) {
   let filter='id>? AND (? IS NULL OR serial=?)';
   const params=[after,serial,serial];
   if(actor.role==='owner'){
+    // The device owner sees their own sessions and the member sessions on
+    // their devices (the table owner column always names the device owner).
     filter+=' AND owner=?';
+    params.push(actor.id);
+  }else if(actor.role==='member'){
+    filter+=' AND kind=\'member\' AND grantee=?';
     params.push(actor.id);
   }else requireThat(['admin','auditor','support'].includes(actor.role),403,'ROLE_MISMATCH');
   const rows=ctx.db.all('SELECT id FROM sessions WHERE '+filter+' ORDER BY id LIMIT ?',...params,limit+1);

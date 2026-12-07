@@ -38,6 +38,22 @@ export function sessionProof(key,challenge,role,expected){
   return sign(key,role==='owner'?'owner-session':'device-session',challenge);
 }
 
+// Household member joint authentication: the named member signs with their own
+// enrolled key under the distinct member-session context; the device signs the
+// same grant-bound challenge with its device key.
+export function memberSessionProof(key,challenge,expected){
+  requireThat(challenge.purpose==='session'&&challenge.subject===expected.serial&&
+    challenge.actor===expected.member&&canonical(challenge.binding)===canonical(expected),
+    422,'LOCAL_MEMBER_SESSION_SCOPE');
+  return sign(key,'member-session',challenge);
+}
+
+export function deviceGrantSessionProof(key,challenge,expected){
+  requireThat(challenge.purpose==='session'&&challenge.subject===expected.serial&&
+    canonical(challenge.binding)===canonical(expected),422,'LOCAL_DEVICE_GRANT_SESSION_SCOPE');
+  return sign(key,'device-session',challenge);
+}
+
 export function checkActivation(certificate,authority,challenge){
   const body=verify(authority,'activation-certificate',certificate);
   for(const key of Object.keys(challenge.binding)){

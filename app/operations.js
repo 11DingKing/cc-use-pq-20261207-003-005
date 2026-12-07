@@ -4,6 +4,10 @@ import { createBatch, dispatchBatch, receiveBatch, lookupBatch, listBatches } fr
 import { beginActivation, activate, createInvitation, cancelInvitation, lookupInvitation, listInvitations } from '../ownership/invitations.js';
 import { openCase, resolveCase, lookupCase, listCases } from '../ownership/service.js';
 import { beginSession, establishSession, readSession, sessionStatus, listSessions } from '../access/sessions.js';
+import {
+  createShare, shareGet, listShares, revokeShare, shareActivity,
+  beginMemberSession, establishMemberSession
+} from '../access/sharing.js';
 import { activationArchive, subjectHistory, checkpoint } from '../evidence/archive.js';
 import { integrity } from '../evidence/integrity.js';
 import { eventPage } from '../evidence/ledger.js';
@@ -44,6 +48,13 @@ export const operations = Object.freeze({
   'session-read':readSession,
   'session-get':sessionStatus,
   'session-list':listSessions,
+  'share-create':createShare,
+  'share-get':shareGet,
+  'share-list':listShares,
+  'share-revoke':revokeShare,
+  'share-activity':shareActivity,
+  'member-session-prepare':beginMemberSession,
+  'member-session-establish':establishMemberSession,
   'audit-activation':activationArchive,
   'audit-subject':subjectHistory,
   'audit-checkpoint':checkpoint,
@@ -57,5 +68,6 @@ export const operations = Object.freeze({
 export const historicalOperations = new Set([
   'person-enroll','person-disable','device-register','device-approve',
   'batch-create','batch-dispatch','batch-receive','invitation-create','invitation-cancel',
-  'activation-complete','service-open','service-resolve','session-establish','audit-checkpoint'
+  'activation-complete','service-open','service-resolve','session-establish',
+  'share-create','share-revoke','member-session-establish','audit-checkpoint'
 ]);

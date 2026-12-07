@@ -2,7 +2,7 @@ import { fields, identifier, requireThat, text } from './format.js';
 import { publicKey } from './keys.js';
 import { append } from '../evidence/ledger.js';
 
-const roles = ['factory','quality','channel','owner','support','auditor'];
+const roles = ['factory','quality','channel','owner','support','auditor','member'];
 
 export function person(ctx,id,allowed,active=true) {
   identifier(id,'PERSON');

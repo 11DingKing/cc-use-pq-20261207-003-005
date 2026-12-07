@@ -75,6 +75,10 @@ export function canSeeDevice(ctx,actor,row) {
   if(actor.role==='channel') return row.custodian===actor.id ||
     Boolean(row.batch&&ctx.db.get('SELECT 1 FROM batches WHERE id=? AND channel=?',row.batch,actor.id));
   if(actor.role==='owner') return row.owner===actor.id;
+  if(actor.role==='member'){
+    return Boolean(ctx.db.get(
+      'SELECT 1 FROM shares WHERE serial=? AND member=? AND revoked_at IS NULL',row.serial,actor.id));
+  }
   return false;
 }
 
@@ -82,7 +86,8 @@ export function lookupDevice(ctx,actor,input) {
   fields(input,['serial']);
   const row=device(ctx,input.serial);
   requireThat(canSeeDevice(ctx,actor,row),404,'DEVICE_UNKNOWN');
-  if(actor.role==='owner'){
+  if(actor.role==='owner'||actor.role==='member'){
+    // Registration summary only; detailed records require a scoped session.
     return {serial:row.serial,model:row.model,market:row.market,state:row.state,
       owner:row.owner,activation:row.activation,generation:row.generation};
   }
@@ -115,6 +120,9 @@ export function listDevices(ctx,actor,input) {
     args.push(actor.id,actor.id);
   }else if(role==='owner'){
     filter=' AND owner=?';
+    args.push(actor.id);
+  }else if(role==='member'){
+    filter=' AND serial IN (SELECT serial FROM shares WHERE member=? AND revoked_at IS NULL)';
     args.push(actor.id);
   }else{
     requireThat(['admin','support','quality','auditor'].includes(role),403,'ROLE_MISMATCH');

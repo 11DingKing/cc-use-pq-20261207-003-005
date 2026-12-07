@@ -7,12 +7,13 @@ import { listen, server, stop } from '../app/http.js';
 import { client, transport } from '../app/client.js';
 import { keypair } from '../identity/keys.js';
 import { randomSecret, sha } from '../identity/format.js';
-import { registrationProof, dispatchProof, custodyProof, activationProof, sessionProof } from '../app/parties.js';
+import { registrationProof, dispatchProof, custodyProof, activationProof, sessionProof,
+  memberSessionProof, deviceGrantSessionProof } from '../app/parties.js';
 
 export async function fixture(t={}){
   const directory=mkdtempSync(join(tmpdir(),'harbor-test-'));
   const authority=keypair();
-  const keys=Object.fromEntries(['admin','factory','factory2','quality','channel','channel2','owner','owner2','support','auditor'].map(id=>[id,keypair()]));
+  const keys=Object.fromEntries(['admin','factory','factory2','quality','channel','channel2','owner','owner2','support','auditor','mom','dad'].map(id=>[id,keypair()]));
   let current=Date.UTC(2026,11,7);
   const config={location:join(directory,'harbor.sqlite'),authority:authority.privateKey,auditKey:randomSecret(),
     admin:{id:'admin',publicKey:keys.admin.publicKey},clock:()=>current};
@@ -48,7 +49,7 @@ export async function fixture(t={}){
   if(t.after) t.after(result.cleanup);
   for(const [id,key] of Object.entries(keys)){
     if(id==='admin') continue;
-    const roles={factory2:'factory',channel2:'channel',owner2:'owner'};
+    const roles={factory2:'factory',channel2:'channel',owner2:'owner',mom:'member',dad:'member'};
     const row={id,role:roles[id]??id,publicKey:key.publicKey};
     if(row.role==='channel') row.region=id==='channel'?'EU':'NA';
     await call(result,'admin','person-enroll',row);
@@ -123,6 +124,34 @@ export async function sessionPlan(f,active,scope='registration',owner='owner'){
 
 export async function login(f,active,scope='registration',owner='owner'){
   return call(f,owner,'session-establish',await sessionPlan(f,active,scope,owner));
+}
+
+export async function shareGrant(f,{serial,member,scopes=['registration'],owner='owner',note}={}){
+  const payload={serial,member,scopes};
+  if(note!==undefined) payload.note=note;
+  return call(f,owner,'share-create',payload);
+}
+
+export function memberBindingFor(active,share,member,scope,challenge){
+  return {serial:active.item.identity.serial,owner:share.owner,member,grant:share.id,
+    generation:challenge.binding.generation,
+    activation:active.activation.certificate.body.id,scope};
+}
+
+// Builds the signed member+device joint-authentication payload for a grant,
+// without submitting it (useful for pending-authorization/revocation checks).
+export async function memberSessionPlan(f,active,share,member='mom',scope='registration'){
+  const serial=active.item.identity.serial;
+  const challenge=await call(f,member,'member-session-prepare',{serial,scope});
+  const expected=memberBindingFor(active,share,member,scope,challenge);
+  const memberProof=memberSessionProof(f.keys[member].privateKey,challenge,expected);
+  const deviceProof=deviceGrantSessionProof(active.item.key.privateKey,challenge,expected);
+  return {serial,scope,challenge:challenge.id,memberProof,deviceProof};
+}
+
+export async function memberLogin(f,active,share,member='mom',scope='registration'){
+  const plan=await memberSessionPlan(f,active,share,member,scope);
+  return call(f,member,'member-session-establish',plan);
 }
 
 export async function reject(action,code,status){
